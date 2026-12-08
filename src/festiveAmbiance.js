@@ -90,6 +90,8 @@
     this.shockwaves = [];
     this.isCelebrating = false;
     this.celebrateTime = 0;
+    this.phase = 'IDLE';
+    this._glowCache = {};
 
     this._syncResolution(true);
     this._initScene();
@@ -162,7 +164,34 @@
   FestiveAmbiance.prototype.setTheme = function (themeName) {
     this.theme = THEME_PALETTES[themeName] ? themeName : 'OBSIDIAN_GOLD';
     this._updatePalette();
+    this._glowCache = {};
     this._initScene();
+  };
+
+  FestiveAmbiance.prototype.setPhase = function (phase) {
+    this.phase = phase || 'IDLE';
+  };
+
+  FestiveAmbiance.prototype._getGlowSprite = function (color) {
+    if (this._glowCache[color]) return this._glowCache[color];
+    if (typeof document === 'undefined') return null;
+    try {
+      var c = document.createElement('canvas');
+      c.width = 64;
+      c.height = 64;
+      var g = c.getContext('2d');
+      var grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+      grad.addColorStop(0, '#ffffff');
+      grad.addColorStop(0.22, color);
+      grad.addColorStop(0.55, color + '55');
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = grad;
+      g.fillRect(0, 0, 64, 64);
+      this._glowCache[color] = c;
+      return c;
+    } catch (e) {
+      return null;
+    }
   };
 
   FestiveAmbiance.prototype.setAspectRatio = function (ratio) {
@@ -670,22 +699,35 @@
 
   FestiveAmbiance.prototype._drawSpotlights = function (ctx, w, h, t, pal) {
     ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    var boost = (this.phase === 'SPINNING' || this.phase === 'TENSION') ? 1.85 : (this.phase === 'REVEAL' || this.phase === 'FINALE' ? 2.1 : 1.0);
+    var speedMult = (this.phase === 'SPINNING' || this.phase === 'TENSION') ? 2.4 : 1.0;
+
+    // 舞台中央地面光暈
+    var floorGlow = ctx.createRadialGradient(w * 0.5, h * 0.62, 10, w * 0.5, h * 0.62, Math.max(w, h) * 0.45);
+    floorGlow.addColorStop(0, pal.beam);
+    floorGlow.addColorStop(1, 'transparent');
+    ctx.globalAlpha = Math.min(1, 0.55 * boost);
+    ctx.fillStyle = floorGlow;
+    ctx.fillRect(0, 0, w, h);
+
     for (var i = 0; i < this.spotlights.length; i++) {
       var sp = this.spotlights[i];
-      var currentAngle = sp.angle + Math.sin(t * sp.speed) * sp.range;
-      var beamLength = h * 1.25;
+      var currentAngle = sp.angle + Math.sin(t * sp.speed * speedMult) * sp.range;
+      var beamLength = h * 1.32;
       var endX = sp.originX + Math.sin(currentAngle) * beamLength;
       var endY = sp.originY + Math.cos(currentAngle) * beamLength;
 
-      var grad = ctx.createRadialGradient(sp.originX, sp.originY, 10, endX, endY, sp.baseW * 2.0);
+      var grad = ctx.createRadialGradient(sp.originX, sp.originY, 10, endX, endY, sp.baseW * 2.2);
       grad.addColorStop(0, pal.beam);
-      grad.addColorStop(0.4, pal.beam);
+      grad.addColorStop(0.55, pal.beam);
       grad.addColorStop(1, 'transparent');
 
+      ctx.globalAlpha = Math.min(1, 0.72 * boost);
       ctx.beginPath();
       ctx.moveTo(sp.originX, sp.originY);
-      ctx.lineTo(endX - sp.baseW, endY);
-      ctx.lineTo(endX + sp.baseW, endY);
+      ctx.lineTo(endX - sp.baseW * 1.15, endY);
+      ctx.lineTo(endX + sp.baseW * 1.15, endY);
       ctx.closePath();
       ctx.fillStyle = grad;
       ctx.fill();
@@ -696,13 +738,14 @@
   FestiveAmbiance.prototype._drawShockwaves = function (ctx, pal) {
     if (!this.shockwaves || this.shockwaves.length === 0) return;
     ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
     for (var i = 0; i < this.shockwaves.length; i++) {
       var sw = this.shockwaves[i];
       ctx.beginPath();
       ctx.arc(sw.x, sw.y, sw.r, 0, Math.PI * 2);
       ctx.strokeStyle = pal.light;
       ctx.globalAlpha = Math.max(0, sw.alpha);
-      ctx.lineWidth = 3;
+      ctx.lineWidth = Math.max(2, 6 * sw.alpha);
       ctx.stroke();
     }
     ctx.restore();
@@ -710,25 +753,32 @@
 
   FestiveAmbiance.prototype._drawSparkles = function (ctx, t, pal) {
     ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    var glowSprite = this._getGlowSprite(pal.light);
     for (var i = 0; i < this.sparkles.length; i++) {
       var sp = this.sparkles[i];
-      var alpha = sp.baseAlpha + Math.sin(t * sp.twinkleSpeed + sp.phase) * 0.25;
+      var alpha = sp.baseAlpha + Math.sin(t * sp.twinkleSpeed + sp.phase) * 0.28;
       if (alpha <= 0) continue;
+      var a = Math.max(0, Math.min(1, alpha));
+      ctx.globalAlpha = a;
 
-      ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+      if (glowSprite) {
+        var gr = sp.size * (sp.isStar ? 6.5 : 4.2);
+        ctx.drawImage(glowSprite, sp.x - gr, sp.y - gr, gr * 2, gr * 2);
+      }
+
       ctx.fillStyle = pal.light;
-
       if (sp.isStar) {
-        var s = sp.size * 1.7;
+        var s = sp.size * 1.85;
         ctx.beginPath();
         ctx.moveTo(sp.x, sp.y - s);
-        ctx.lineTo(sp.x + s * 0.18, sp.y - s * 0.18);
+        ctx.lineTo(sp.x + s * 0.16, sp.y - s * 0.16);
         ctx.lineTo(sp.x + s, sp.y);
-        ctx.lineTo(sp.x + s * 0.18, sp.y + s * 0.18);
+        ctx.lineTo(sp.x + s * 0.16, sp.y + s * 0.16);
         ctx.lineTo(sp.x, sp.y + s);
-        ctx.lineTo(sp.x - s * 0.18, sp.y + s * 0.18);
+        ctx.lineTo(sp.x - s * 0.16, sp.y + s * 0.16);
         ctx.lineTo(sp.x - s, sp.y);
-        ctx.lineTo(sp.x - s * 0.18, sp.y - s * 0.18);
+        ctx.lineTo(sp.x - s * 0.16, sp.y - s * 0.16);
         ctx.closePath();
         ctx.fill();
       } else {

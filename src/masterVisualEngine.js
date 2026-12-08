@@ -119,8 +119,62 @@
     this.lottoBalls = [];
     this.stars = [];
 
+    // 舞台鏡頭與後製特效狀態 (Camera FX + Post-Processing)
+    this._shakeAmt = 0;
+    this._zoomAmt = 0;
+    this._flashAlpha = 0;
+    this._spinEnergy = 0;
+    this._fxRings = [];
+    this._fxSparks = [];
+    this._glowCache = {};
+
     this._syncHiDPI(true);
   }
+
+  MasterVisualEngine.prototype._getGlowSprite = function (color) {
+    if (this._glowCache[color]) return this._glowCache[color];
+    if (typeof document === 'undefined') return null;
+    try {
+      var c = document.createElement('canvas');
+      c.width = 64;
+      c.height = 64;
+      var g = c.getContext('2d');
+      var grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+      grad.addColorStop(0, '#ffffff');
+      grad.addColorStop(0.25, color);
+      grad.addColorStop(0.6, color + '44');
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = grad;
+      g.fillRect(0, 0, 64, 64);
+      this._glowCache[color] = c;
+      return c;
+    } catch (e) {
+      return null;
+    }
+  };
+
+  MasterVisualEngine.prototype._triggerImpact = function (strength) {
+    var s = strength || 1;
+    this._shakeAmt = 8 * s;
+    this._zoomAmt = 0.045 * s;
+    this._flashAlpha = 0.42 * s;
+    var cx = this.logicalW * 0.5;
+    var cy = this.logicalH * 0.5;
+    var tc = this._getThemeColors();
+    this._fxRings.push({ x: cx, y: cy, r: 20, maxR: Math.max(this.logicalW, this.logicalH) * 0.65, alpha: 0.9, color: tc.accent || '#fde047' });
+    this._fxRings.push({ x: cx, y: cy, r: 8, maxR: Math.max(this.logicalW, this.logicalH) * 0.42, alpha: 0.7, color: '#ffffff' });
+    for (var i = 0; i < 28; i++) {
+      var ang = (Math.PI * 2 * i) / 28 + Math.random() * 0.2;
+      var spd = 3.5 + Math.random() * 7.5;
+      this._fxSparks.push({
+        x: cx, y: cy,
+        vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd,
+        size: 2 + Math.random() * 3.5,
+        alpha: 1,
+        color: i % 2 === 0 ? (tc.accent || '#fde047') : '#ffffff'
+      });
+    }
+  };
 
   /**
    * 切換 16:9 寬螢幕 / 9:16 手機直屏
@@ -168,18 +222,121 @@
   MasterVisualEngine.prototype._beginFrame = function () {
     if (!this.ctx || !this.canvas) return null;
     this._syncHiDPI();
+    if (this.isSpinning) {
+      this._spinEnergy = Math.min(1, this._spinEnergy + 0.035);
+    } else {
+      this._spinEnergy *= 0.86;
+    }
     var ctx = this.ctx;
     ctx.save();
     ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
     if (this.dpr !== 1) {
       ctx.scale(this.dpr, this.dpr);
     }
+    if (this._shakeAmt > 0.2 || this._zoomAmt > 0.001) {
+      var cx = this.logicalW * 0.5;
+      var cy = this.logicalH * 0.5;
+      var sx = (Math.random() - 0.5) * 2 * this._shakeAmt;
+      var sy = (Math.random() - 0.5) * 2 * this._shakeAmt;
+      ctx.translate(cx + sx, cy + sy);
+      ctx.scale(1 + this._zoomAmt, 1 + this._zoomAmt);
+      ctx.translate(-cx, -cy);
+      this._shakeAmt *= 0.84;
+      this._zoomAmt *= 0.88;
+    } else {
+      this._shakeAmt = 0;
+      this._zoomAmt = 0;
+    }
     return ctx;
   };
 
   MasterVisualEngine.prototype._endFrame = function () {
     if (!this.ctx) return;
-    this.ctx.restore();
+    var ctx = this.ctx;
+    var w = this.logicalW;
+    var h = this.logicalH;
+    var tc = this._getThemeColors();
+
+    // 高速搖獎能量邊緣速度線
+    if (this._spinEnergy > 0.05) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.strokeStyle = tc.accent || '#d4af37';
+      ctx.globalAlpha = Math.min(0.28, this._spinEnergy * 0.25);
+      ctx.lineWidth = 1.5;
+      var cx = w * 0.5, cy = h * 0.5;
+      var maxR = Math.max(w, h) * 0.65;
+      var t = Date.now() * 0.015;
+      for (var k = 0; k < 16; k++) {
+        var a = (Math.PI * 2 * k) / 16 + Math.sin(t + k) * 0.05;
+        var r1 = maxR * (0.62 + ((t * 0.3 + k * 0.17) % 0.25));
+        var r2 = r1 + 45 * this._spinEnergy;
+        ctx.beginPath();
+        ctx.moveTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
+        ctx.lineTo(cx + Math.cos(a) * r2, cy + Math.sin(a) * r2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 衝擊波光環
+    if (this._fxRings.length > 0) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      for (var i = this._fxRings.length - 1; i >= 0; i--) {
+        var rg = this._fxRings[i];
+        rg.r += (rg.maxR - rg.r) * 0.14 + 5;
+        rg.alpha *= 0.88;
+        ctx.beginPath();
+        ctx.arc(rg.x, rg.y, rg.r, 0, Math.PI * 2);
+        ctx.strokeStyle = rg.color;
+        ctx.globalAlpha = Math.max(0, rg.alpha);
+        ctx.lineWidth = Math.max(1.5, 6 * rg.alpha);
+        ctx.stroke();
+        if (rg.alpha < 0.02 || rg.r >= rg.maxR) this._fxRings.splice(i, 1);
+      }
+      ctx.restore();
+    }
+
+    // 放射狀星塵火花
+    if (this._fxSparks.length > 0) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      var sprite = this._getGlowSprite(tc.accent || '#fde047');
+      for (var j = this._fxSparks.length - 1; j >= 0; j--) {
+        var sp = this._fxSparks[j];
+        sp.x += sp.vx;
+        sp.y += sp.vy;
+        sp.vx *= 0.94;
+        sp.vy *= 0.94;
+        sp.alpha *= 0.93;
+        ctx.globalAlpha = Math.max(0, sp.alpha);
+        if (sprite) {
+          var sr = sp.size * 3.5;
+          ctx.drawImage(sprite, sp.x - sr, sp.y - sr, sr * 2, sr * 2);
+        } else {
+          ctx.fillStyle = sp.color;
+          ctx.beginPath();
+          ctx.arc(sp.x, sp.y, sp.size, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        if (sp.alpha < 0.03) this._fxSparks.splice(j, 1);
+      }
+      ctx.restore();
+    }
+
+    // 揭曉瞬間白金閃光
+    if (this._flashAlpha > 0.01) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.fillStyle = '#ffffff';
+      ctx.globalAlpha = this._flashAlpha;
+      ctx.fillRect(0, 0, w, h);
+      ctx.restore();
+      this._flashAlpha *= 0.82;
+    }
+
+    ctx.restore();
   };
 
   MasterVisualEngine.prototype.setTheme = function (themeName) {
@@ -1274,8 +1431,10 @@
   // ============================================================================
   MasterVisualEngine.prototype.celebrateWinner = function (winnerName, durationMs, onDone) {
     this.stop();
+    this._spinEnergy = 0;
+    this._triggerImpact(1.0);
     var self = this;
-    durationMs = durationMs || 800;
+    durationMs = durationMs || 850;
     if (!this.canvas || !this.ctx) {
       this.isSpinning = false;
       if (typeof onDone === 'function') onDone();
@@ -1285,7 +1444,7 @@
 
     function pulseStep(now) {
       var p = Math.min(1, (now - startTime) / durationMs);
-      var pulseScale = 1 + 0.08 * Math.sin(p * Math.PI);
+      var pulseScale = 1 + 0.14 * Math.exp(-4.2 * p) * Math.sin(p * Math.PI * 3.5);
 
       if (self.currentMode === 'RIBBON_TAPE' || self.currentMode === 'WINDOWED_WHEEL') {
         self._drawRibbonStatic(self.ribbonFinalOffset, pulseScale, winnerName, true);
@@ -1313,8 +1472,10 @@
 
   MasterVisualEngine.prototype.celebrateBatchWinners = function (winners, durationMs, onDone) {
     this.stop();
+    this._spinEnergy = 0;
+    this._triggerImpact(1.25);
     var self = this;
-    durationMs = durationMs || 900;
+    durationMs = durationMs || 950;
     if (!this.canvas || !this.ctx) {
       this.isSpinning = false;
       if (typeof onDone === 'function') onDone();
@@ -1325,7 +1486,7 @@
 
     function batchStep(now) {
       var p = Math.min(1, (now - startTime) / durationMs);
-      var pulseScale = 1 + 0.10 * Math.sin(p * Math.PI);
+      var pulseScale = 1 + 0.16 * Math.exp(-4.0 * p) * Math.sin(p * Math.PI * 3.5);
 
       if (self.currentMode === 'RIBBON_TAPE' || self.currentMode === 'WINDOWED_WHEEL') {
         self._drawRibbonStatic(self.ribbonFinalOffset, pulseScale, topName, true);
@@ -1629,6 +1790,7 @@
 
   MasterVisualEngine.prototype.stop = function () {
     this.isSpinning = false;
+    this._spinEnergy = 0;
     if (this.animId) {
       if (typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(this.animId);

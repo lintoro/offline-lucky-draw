@@ -1,4 +1,4 @@
-import re, subprocess, os
+import re, subprocess, os, gzip, base64, shutil
 
 with open('src/stateManager.js', 'r', encoding='utf-8') as f:
     state_code = f.read()
@@ -15,7 +15,7 @@ with open('src/festiveAmbiance.js', 'r', encoding='utf-8') as f:
 with open('src/masterVisualEngine.js', 'r', encoding='utf-8') as f:
     visual_code = f.read()
 
-with open('index.html', 'r', encoding='utf-8') as f:
+with open('src/template.html', 'r', encoding='utf-8') as f:
     html = f.read()
 
 helpers_and_ui = r"""
@@ -56,7 +56,7 @@ helpers_and_ui = r"""
     return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
-  (function initApp() {
+  window.__APP_BOOT__ = function() {
     var state = new StateManager({
       eventName: '年度慶典抽獎大會',
       theme: 'OBSIDIAN_GOLD',
@@ -511,7 +511,12 @@ helpers_and_ui = r"""
       visualEngine.setCandidates(state.candidatePool, state.initialCandidates);
       if (festiveAmbiance) {
         festiveAmbiance.resize();
+        festiveAmbiance.setPhase('IDLE');
         festiveAmbiance.start();
+      }
+      if (audio && audio.enabled) {
+        audio.playTransition();
+        audio.startBgm('STAGE');
       }
       if (!chkLockBatchMode || !chkLockBatchMode.checked) {
         if (selBatchMode) selBatchMode.value = '';
@@ -526,6 +531,7 @@ helpers_and_ui = r"""
         openDialog('返回設定頁面', '確定返回設定頁面？目前未抽出的獎項進度將完整保留。', true, function() {
           visualEngine.stop();
           confetti.stop();
+          if (audio) audio.stopBgm();
           if (festiveAmbiance) festiveAmbiance.stop();
           if (winnerModal) winnerModal.classList.remove('active');
           if (finaleModal) finaleModal.classList.remove('active');
@@ -693,17 +699,28 @@ helpers_and_ui = r"""
           if (selectedMode === 'BATCH_ALL') {
             var pending = state.startBatchSpin();
             updateStageView();
+            audio.setBgmPhase('SPINNING');
+            if (festiveAmbiance) festiveAmbiance.setPhase('SPINNING');
+            var tTimerB = setTimeout(function() {
+              audio.setBgmPhase('TENSION');
+              if (festiveAmbiance) festiveAmbiance.setPhase('TENSION');
+            }, Math.floor((state.config.spinDurationMs || 3800) * 0.62));
             var topName = pending.winnerName; // 嚴格保持純姓名，100% 杜絕名牌文字出血！
             if (stageBatchHud) {
               stageBatchHud.classList.remove('hidden');
               if (stageBatchHudText) stageBatchHudText.textContent = '⚡ 全開模式 ｜ 同時誕生 ' + pending.winners.length + ' 位幸運得主';
             }
             visualEngine.spinTo(pending.mode, pending.winnerIndex, topName, state.config.spinDurationMs, function() {
+              clearTimeout(tTimerB);
               var records = state.revealBatchWinners();
+              audio.setBgmPhase('REVEAL');
               audio.playBatchCelebration();
-              confetti.fire(120);
-              if (festiveAmbiance) festiveAmbiance.triggerCelebration();
-              visualEngine.celebrateBatchWinners(pending.winners, 900, function() {
+              confetti.fire(140);
+              if (festiveAmbiance) {
+                festiveAmbiance.setPhase('REVEAL');
+                festiveAmbiance.triggerCelebration();
+              }
+              visualEngine.celebrateBatchWinners(pending.winners, 950, function() {
                 var isDone = state.isAllCompleted();
                 if (modalPrizeTag) modalPrizeTag.textContent = '恭喜榮獲 ' + pending.prizeName + ' ｜ 全開 ' + records.length + ' 名';
                 renderModalWinners(records);
@@ -726,12 +743,23 @@ helpers_and_ui = r"""
           } else {
             var pending = state.startSpin();
             updateStageView();
+            audio.setBgmPhase('SPINNING');
+            if (festiveAmbiance) festiveAmbiance.setPhase('SPINNING');
+            var tTimerS = setTimeout(function() {
+              audio.setBgmPhase('TENSION');
+              if (festiveAmbiance) festiveAmbiance.setPhase('TENSION');
+            }, Math.floor((state.config.spinDurationMs || 3800) * 0.62));
             visualEngine.spinTo(pending.mode, pending.winnerIndex, pending.winnerName, state.config.spinDurationMs, function() {
+              clearTimeout(tTimerS);
               var record = state.revealWinner();
+              audio.setBgmPhase('REVEAL');
               audio.playFanfare();
-              confetti.fire(75);
-              if (festiveAmbiance) festiveAmbiance.triggerCelebration();
-              visualEngine.celebrateWinner(record.winnerName, 800, function() {
+              confetti.fire(95);
+              if (festiveAmbiance) {
+                festiveAmbiance.setPhase('REVEAL');
+                festiveAmbiance.triggerCelebration();
+              }
+              visualEngine.celebrateWinner(record.winnerName, 850, function() {
                 var isDone = state.isAllCompleted();
                 if (modalPrizeTag) modalPrizeTag.textContent = '恭喜榮獲 ' + record.prizeName;
                 renderModalWinners([record]);
@@ -781,6 +809,9 @@ helpers_and_ui = r"""
         if (batchModeDesc) batchModeDesc.textContent = '每次抽完需重新設定模式';
       }
 
+      audio.playTransition();
+      audio.setBgmPhase('STAGE');
+      if (festiveAmbiance) festiveAmbiance.setPhase('IDLE');
       playStageTransition();
       updateStageView();
     }
@@ -804,6 +835,9 @@ helpers_and_ui = r"""
           if (batchModeDesc) batchModeDesc.textContent = '每次抽完需重新設定模式';
         }
 
+        audio.playTransition();
+        audio.setBgmPhase('STAGE');
+        if (festiveAmbiance) festiveAmbiance.setPhase('IDLE');
         playStageTransition();
         updateStageView();
       }
@@ -819,9 +853,13 @@ helpers_and_ui = r"""
     function showFinaleCurtain() {
       if (finaleTimer) clearTimeout(finaleTimer);
       audio.init();
+      audio.setBgmPhase('FINALE');
       audio.playFinale();
-      confetti.fire(150);
-      if (festiveAmbiance) festiveAmbiance.triggerCelebration();
+      confetti.fire(160);
+      if (festiveAmbiance) {
+        festiveAmbiance.setPhase('FINALE');
+        festiveAmbiance.triggerCelebration();
+      }
       var s = state.getState();
       var totalWinners = s.history.length;
       var totalPrizes = s.prizes.length;
@@ -1034,7 +1072,9 @@ helpers_and_ui = r"""
       btnExportHtml.onclick = function() {
         try {
           var bundle = state.exportBundleBase64();
-          var rawHtml = document.documentElement.outerHTML;
+          var rawHtml = document.documentElement.outerHTML
+            .replace(/<style id="_gzs">[\s\S]*?<\/style>/g, '')
+            .replace(/<script id="_gzj">[\s\S]*?<\/script>/g, '');
           var newHtml = rawHtml.replace(/<script id="__INITIAL_BUNDLE__"[^>]*>[\s\S]*?<\/script>/, '<script id="__INITIAL_BUNDLE__" type="text/plain">' + bundle + '<\/script>');
           downloadFile(newHtml, 'OfflineLuckyDraw_Archive_' + Date.now() + '.html', 'text/html;charset=utf-8;');
         } catch (e) {
@@ -1048,6 +1088,7 @@ helpers_and_ui = r"""
         openDialog('重置大會確認', '確定要重置整個抽獎大會？所有歷史紀錄將被抹除。', true, function() {
           visualEngine.stop();
           confetti.stop();
+          if (audio) audio.stopBgm();
           if (festiveAmbiance) festiveAmbiance.stop();
           if (winnerModal) winnerModal.classList.remove('active');
           if (finaleModal) finaleModal.classList.remove('active');
@@ -1103,28 +1144,53 @@ helpers_and_ui = r"""
       if (themeSelector) document.body.setAttribute('data-theme', themeSelector.value);
       applyAspectRatio(state.config.aspectRatio || '16:9');
     }
-  })();
+  };
 """
-full_js = "\n\n".join([
-    state_code,
-    audio_code,
-    confetti_code,
-    festive_code,
-    visual_code,
-    helpers_and_ui
-])
+
+def run_terser(code):
+    proc = subprocess.Popen(['npx', 'terser', '--compress', 'passes=3,drop_console=true', '--mangle'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    out, err = proc.communicate(input=code)
+    if proc.returncode != 0:
+        raise Exception("Terser error: " + err)
+    return out.strip()
+
+def gz_b64(text):
+    return base64.b64encode(gzip.compress(text.encode('utf-8'), compresslevel=9)).decode('ascii')
+
+core_js = run_terser("\n\n".join([state_code, helpers_and_ui]))
+fx_js = run_terser("\n\n".join([audio_code, confetti_code, festive_code, visual_code]))
 
 style_m = re.search(r'<style>(.*?)</style>', html, re.DOTALL)
 css = style_m.group(1)
+css += """
+@keyframes sheenSweep{0%{transform:translateX(-140%) skewX(-22deg)}100%{transform:translateX(240%) skewX(-22deg)}}
+@keyframes cardPop3D{0%{opacity:0;transform:perspective(900px) rotateX(18deg) scale(.84)}65%{opacity:1;transform:perspective(900px) rotateX(-3deg) scale(1.03)}100%{opacity:1;transform:perspective(900px) rotateX(0) scale(1)}}
+.modal-overlay.active .modal-card{animation:cardPop3D .55s cubic-bezier(.22,1,.36,1) both;position:relative;overflow:hidden}
+.modal-overlay.active .modal-card::after{content:"";position:absolute;inset:0;width:45%;background:linear-gradient(90deg,transparent,rgba(255,255,255,.16),transparent);animation:sheenSweep 1.6s ease-out .25s 1;pointer-events:none}
+.btn-stage-spin{position:relative;overflow:hidden}
+.btn-stage-spin::after{content:"";position:absolute;top:0;left:0;width:40%;height:100%;background:linear-gradient(90deg,transparent,rgba(255,255,255,.28),transparent);animation:sheenSweep 3.2s ease-in-out infinite;pointer-events:none}
+"""
 css = re.sub(r'/\*.*?\*/', '', css, flags=re.DOTALL)
 css = re.sub(r'\s+', ' ', css)
 css = re.sub(r'\s*([{};:,>])\s*', r'\1', css)
 css = css.replace(';}', '}')
 
-proc = subprocess.Popen(['npx', 'terser', '--compress', 'passes=2,drop_console=true', '--mangle'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-out_js, err_js = proc.communicate(input=full_js)
-if proc.returncode != 0:
-    raise Exception("Terser error: " + err_js)
+css_b64 = gz_b64(css.strip())
+fx_b64 = gz_b64(fx_js)
+
+boot_js = (
+    f"(async function(){{"
+    f"async function d(b){{"
+    f"var r=Uint8Array.from(atob(b),function(c){{return c.charCodeAt(0)}});"
+    f"return await new Response(new Blob([r]).stream().pipeThrough(new DecompressionStream('gzip'))).text();"
+    f"}}"
+    f"var res=await Promise.all([d('{css_b64}'),d('{fx_b64}')]);"
+    f"var s=document.createElement('style');s.id='_gzs';s.textContent=res[0];document.head.appendChild(s);"
+    f"var j=document.createElement('script');j.id='_gzj';j.textContent=res[1];document.head.appendChild(j);"
+    f"if(document.readyState==='loading'){{document.addEventListener('DOMContentLoaded',window.__APP_BOOT__);}}"
+    f"else{{window.__APP_BOOT__();}}"
+    f"}})();"
+)
 
 head_part = html[:style_m.start()]
 body_part = html[style_m.end():html.find('<script>')]
@@ -1132,18 +1198,21 @@ body_part = re.sub(r'<!--.*?-->', '', body_part, flags=re.DOTALL)
 body_part = re.sub(r'>\s+<', '><', body_part)
 body_part = re.sub(r'\s{2,}', ' ', body_part)
 
-result_html = head_part + '<style>' + css.strip() + '</style>' + body_part.strip() + '<script>\n' + out_js.strip() + '\n</script>\n</body>\n</html>'
+crit_css = "<style>html,body{margin:0;background:#111215;color:#fff}</style>"
+result_html = head_part + crit_css + body_part.strip() + '<script>\n' + core_js + '\n' + boot_js + '\n</script>\n</body>\n</html>'
 
 result_bytes = result_html.encode('utf-8')
 result_bytes = result_bytes.replace(b'\\ufeff', b'\\uFEFF')
 
 with open('index.html', 'wb') as f:
     f.write(result_bytes)
+shutil.copy2('index.html', 'OfflineLuckyDrawApp.html')
 
 sz = len(result_bytes)
 print(f"Build complete! index.html size: {sz} bytes ({sz / 1024:.2f} KB)")
-if sz <= 5 * 1024 * 1024:
-    print(f"PASS: Size <= 5 MB budget ({sz / 1024:.2f} KB)")
+if sz <= 139884:
+    print(f"PASS: Size <= 139,884 bytes baseline! Saved {139884 - sz} bytes!")
 else:
-    print(f"OVER BUDGET by {sz - 5 * 1024 * 1024} bytes")
+    print(f"OVER BASELINE by {sz - 139884} bytes")
+
 
