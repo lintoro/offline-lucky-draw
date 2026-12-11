@@ -1144,6 +1144,179 @@ helpers_and_ui = r"""
       if (themeSelector) document.body.setAttribute('data-theme', themeSelector.value);
       applyAspectRatio(state.config.aspectRatio || '16:9');
     }
+    var btnMinimalToggle = document.getElementById('btn-minimal-toggle');
+    var viewMinimal = document.getElementById('view-minimal');
+    var minCandidates = document.getElementById('min-candidates');
+    var minCandCount = document.getElementById('min-cand-count');
+    var minPrize = document.getElementById('min-prize');
+    var minCount = document.getElementById('min-count');
+    var minAllowDup = document.getElementById('min-allow-dup');
+    var minBtnSample = document.getElementById('min-btn-sample');
+    var minBtnClearCand = document.getElementById('min-btn-clear-cand');
+    var minBtnDraw = document.getElementById('min-btn-draw');
+    var minRolling = document.getElementById('min-rolling-display');
+    var minResList = document.getElementById('min-results-list');
+    var minResCount = document.getElementById('min-res-count');
+    var minBtnCopy = document.getElementById('min-btn-copy');
+    var minBtnCsv = document.getElementById('min-btn-csv');
+    var minBtnClearRes = document.getElementById('min-btn-clear-res');
+    var minHistory = [];
+    var minIsDrawing = false;
+    var minTimer = null;
+
+    function parseMinList() {
+      if (!minCandidates) return [];
+      return minCandidates.value.split(/\r?\n/).map(function(s){ return s.trim(); }).filter(Boolean);
+    }
+
+    function updateMinCount() {
+      if (minCandCount) minCandCount.textContent = parseMinList().length + ' 人';
+    }
+
+    function csprngIndex(max) {
+      var arr = new Uint32Array(1);
+      var limit = Math.floor(0x100000000 / max) * max;
+      do {
+        crypto.getRandomValues(arr);
+      } while (arr[0] >= limit);
+      return arr[0] % max;
+    }
+
+    function renderMinResults() {
+      if (!minResList || !minResCount) return;
+      minResCount.textContent = minHistory.length;
+      if (minHistory.length === 0) {
+        minResList.innerHTML = '<div class="min-empty">尚未進行抽選</div>';
+        return;
+      }
+      minResList.innerHTML = minHistory.map(function(r, idx) {
+        return '<div class="min-res-item"><span class="min-res-idx">#' + (idx + 1) + '</span><span class="min-res-prize">' + escapeHtml(r.prizeName) + '</span><strong class="min-res-name">' + escapeHtml(r.winnerName) + '</strong><span class="min-res-time">' + escapeHtml(r.timestamp) + '</span></div>';
+      }).join('');
+    }
+
+    if (btnMinimalToggle && viewMinimal) {
+      btnMinimalToggle.onclick = function() {
+        var entering = !viewMinimal.classList.contains('active');
+        if (entering) {
+          visualEngine.stop();
+          confetti.stop();
+          if (audio) audio.stopBgm();
+          if (festiveAmbiance) festiveAmbiance.stop();
+          if (viewSetup) viewSetup.classList.remove('active');
+          if (viewStage) viewStage.classList.remove('active');
+          viewMinimal.classList.add('active');
+          btnMinimalToggle.textContent = '✨ 華麗模式';
+          if (minCandidates && !minCandidates.value.trim() && inputCandidates && inputCandidates.value.trim()) {
+            minCandidates.value = inputCandidates.value;
+          }
+          updateMinCount();
+        } else {
+          if (minTimer) { clearInterval(minTimer); minTimer = null; minIsDrawing = false; }
+          viewMinimal.classList.remove('active');
+          if (viewSetup) viewSetup.classList.add('active');
+          btnMinimalToggle.textContent = '⚡ 極簡模式';
+        }
+      };
+    }
+
+    if (minCandidates) minCandidates.oninput = updateMinCount;
+    if (minBtnSample) {
+      minBtnSample.onclick = function() {
+        minCandidates.value = ['王小明','李美華','張志豪','陳雅婷','林俊傑','黃淑芬','劉建宏','吳佩珊','蔡宗翰','楊佳穎','許家豪','鄭怡君'].join('\n');
+        updateMinCount();
+      };
+    }
+    if (minBtnClearCand) {
+      minBtnClearCand.onclick = function() {
+        minCandidates.value = '';
+        updateMinCount();
+      };
+    }
+    if (minBtnClearRes) {
+      minBtnClearRes.onclick = function() {
+        minHistory = [];
+        renderMinResults();
+        if (minRolling) minRolling.textContent = '準備就緒';
+      };
+    }
+    if (minBtnCopy) {
+      minBtnCopy.onclick = function() {
+        if (minHistory.length === 0) return;
+        var txt = minHistory.map(function(r, i){ return (i + 1) + '. [' + r.prizeName + '] ' + r.winnerName; }).join('\n');
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(txt).then(function() {
+            minBtnCopy.textContent = '✅ 已複製';
+            setTimeout(function(){ minBtnCopy.textContent = '📋 複製結果'; }, 1500);
+          }).catch(function(){});
+        }
+      };
+    }
+    if (minBtnCsv) {
+      minBtnCsv.onclick = function() {
+        if (minHistory.length === 0) return;
+        downloadFile(generateCsv(minHistory), '極簡抽獎結果_' + Date.now() + '.csv', 'text/csv;charset=utf-8;');
+      };
+    }
+    if (minBtnDraw) {
+      minBtnDraw.onclick = function() {
+        if (minIsDrawing) return;
+        var list = parseMinList();
+        if (list.length === 0) {
+          openDialog('名單為空', '請先輸入至少一位候選人姓名。', false);
+          return;
+        }
+        var allowDup = !!(minAllowDup && minAllowDup.checked);
+        var wonSet = {};
+        if (!allowDup) {
+          minHistory.forEach(function(r){ wonSet[r.winnerName] = true; });
+        }
+        var pool = allowDup ? list.slice() : list.filter(function(n){ return !wonSet[n]; });
+        if (pool.length === 0) {
+          openDialog('無人可抽', '所有名單皆已中獎，請清空結果或勾選「允許重複中獎」。', false);
+          return;
+        }
+        var reqCount = Math.max(1, parseInt(minCount && minCount.value, 10) || 1);
+        var drawN = Math.min(reqCount, pool.length);
+        var prizeName = (minPrize && minPrize.value.trim()) || '抽獎項目';
+
+        minIsDrawing = true;
+        minBtnDraw.disabled = true;
+        minBtnDraw.textContent = '抽選中...';
+        var startTs = Date.now();
+        var dur = 1100;
+
+        minTimer = setInterval(function() {
+          var elapsed = Date.now() - startTs;
+          if (elapsed < dur) {
+            if (minRolling) minRolling.textContent = pool[Math.floor(Math.random() * pool.length)];
+          } else {
+            clearInterval(minTimer);
+            minTimer = null;
+            var picked = [];
+            var avail = pool.slice();
+            for (var k = 0; k < drawN; k++) {
+              var idx = csprngIndex(avail.length);
+              picked.push(avail[idx]);
+              if (!allowDup) avail.splice(idx, 1);
+            }
+            var nowStr = new Date().toLocaleTimeString('zh-TW', { hour12: false });
+            picked.forEach(function(name) {
+              minHistory.push({
+                sequence: minHistory.length + 1,
+                prizeName: prizeName,
+                winnerName: name,
+                timestamp: nowStr
+              });
+            });
+            if (minRolling) minRolling.textContent = picked.join('、');
+            renderMinResults();
+            minIsDrawing = false;
+            minBtnDraw.disabled = false;
+            minBtnDraw.textContent = '開始抽選';
+          }
+        }, 45);
+      };
+    }
   };
 """
 
@@ -1169,6 +1342,31 @@ css += """
 .modal-overlay.active .modal-card::after{content:"";position:absolute;inset:0;width:45%;background:linear-gradient(90deg,transparent,rgba(255,255,255,.16),transparent);animation:sheenSweep 1.6s ease-out .25s 1;pointer-events:none}
 .btn-stage-spin{position:relative;overflow:hidden}
 .btn-stage-spin::after{content:"";position:absolute;top:0;left:0;width:40%;height:100%;background:linear-gradient(90deg,transparent,rgba(255,255,255,.28),transparent);animation:sheenSweep 3.2s ease-in-out infinite;pointer-events:none}
+.min-wrap{max-width:960px;margin:20px auto;padding:0 16px}
+.min-card{background:#181a1f;border:1px solid rgba(255,255,255,.12);border-radius:12px;padding:20px;color:#e5e7eb}
+.min-head{display:flex;justify-content:space-between;align-items:baseline;border-bottom:1px solid rgba(255,255,255,.08);padding-bottom:12px;margin-bottom:16px;flex-wrap:wrap;gap:8px}
+.min-head h2{margin:0;font-size:1.25rem;color:#fff}
+.min-sub{font-size:.82rem;color:#9ca3af}
+.min-grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+@media(max-width:720px){.min-grid{grid-template-columns:1fr}}
+.min-col{display:flex;flex-direction:column}
+.min-label{font-size:.85rem;color:#d1d5db;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center}
+.min-badge{background:rgba(255,255,255,.1);padding:2px 8px;border-radius:999px;font-size:.78rem}
+.min-textarea{width:100%;box-sizing:border-box;min-height:190px;background:#111215;border:1px solid rgba(255,255,255,.15);border-radius:8px;color:#fff;padding:10px;font-size:.95rem;resize:vertical}
+.min-input{width:100%;box-sizing:border-box;background:#111215;border:1px solid rgba(255,255,255,.15);border-radius:8px;color:#fff;padding:9px 12px;font-size:.95rem}
+.min-row-actions{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
+.min-draw-btn{margin-top:16px;padding:12px;border:none;border-radius:8px;background:#2563eb;color:#fff;font-size:1.05rem;font-weight:700;cursor:pointer}
+.min-draw-btn:disabled{opacity:.6;cursor:not-allowed}
+.min-rolling{margin-top:14px;padding:18px 12px;background:#111215;border:1px dashed rgba(255,255,255,.2);border-radius:8px;text-align:center;font-size:1.45rem;font-weight:700;color:#fff;min-height:32px;word-break:break-word}
+.min-result-box{margin-top:18px;border-top:1px solid rgba(255,255,255,.08);padding-top:14px}
+.min-res-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px}
+.min-results-list{max-height:220px;overflow-y:auto;background:#111215;border-radius:8px;padding:8px}
+.min-res-item{display:flex;align-items:center;gap:10px;padding:7px 10px;border-bottom:1px solid rgba(255,255,255,.06);font-size:.92rem}
+.min-res-idx{color:#9ca3af;min-width:28px}
+.min-res-prize{background:rgba(37,99,235,.22);color:#93c5fd;padding:2px 8px;border-radius:6px;font-size:.8rem}
+.min-res-name{color:#fff;flex:1}
+.min-res-time{color:#6b7280;font-size:.8rem}
+.min-empty{text-align:center;color:#6b7280;padding:18px;font-size:.9rem}
 """
 css = re.sub(r'/\*.*?\*/', '', css, flags=re.DOTALL)
 css = re.sub(r'\s+', ' ', css)
